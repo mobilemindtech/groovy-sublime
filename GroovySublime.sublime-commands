@@ -2,5 +2,13 @@
     {
         "caption": "GroovySublime format",
         "command": "groovy_format"
+    },
+    {
+        "caption": "Groovy: Rebuild Index",
+        "command": "groovy_rebuild_index"
+    },
+    {
+        "caption": "Groovy: Goto Definition",
+        "command": "groovy_goto_definition"
     }
 ]

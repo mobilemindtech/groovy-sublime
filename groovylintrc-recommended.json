@@ -1,6 +1,8 @@
 {
   "extends": "all",
   "rules": {
+    "braces.ElseBlockBraces": "off",
+    "braces.IfStatementBraces": "off",
     "basic.DeadCode": "error",
     "convention.CompileStatic": {
       "severity": "info"
@@ -27,7 +29,7 @@
     "formatting.BracesForMethod": "info",
     "formatting.BracesForTryCatchFinally": "info",
     "formatting.Indentation": {
-      "spacesPerIndentLevel": 2,
+      "spacesPerIndentLevel": 4,
       "severity": "info"
     },
     "formatting.SpaceAroundMapEntryColon": "off",

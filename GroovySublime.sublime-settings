@@ -1,0 +1,39 @@
+{
+    // Roda o groovy-lint formatter automaticamente antes de cada save de
+    // arquivo .groovy/.gvy.
+    "format_on_save": true,
+
+    // Caminho/nome do executável do npm-groovy-lint. Se não estiver no PATH
+    // do processo que inicia o Sublime, use o caminho absoluto aqui.
+    "npm_groovy_lint_path": "npm-groovy-lint",
+
+    // Host do server CodeNarc reaproveitado entre chamadas (npm-groovy-lint
+    // --serverhost). Deixe null em server_port para usar a porta default da
+    // ferramenta.
+    "server_host": "http://127.0.0.1",
+    "server_port": null,
+
+    // Nome do arquivo de config do CodeNarc/groovy-lint, relativo à pasta
+    // deste pacote. Ex: "groovylintrc-recommended.json" ou
+    // "groovylintrc-all.json".
+    "lint_config_file": "groovylintrc-recommended.json",
+
+    // Habilita a indexação em SQLite para autocomplete e goto-definition.
+    "index_enabled": true,
+
+    // Extensões adicionais (sem o ponto) a indexar/formatar além de
+    // groovy/gvy. Ex: ["gradle"] para incluir build scripts Gradle.
+    "index_extra_extensions": [],
+
+    // Debounce (ms) usado para evitar reindexações/lints concorrentes em
+    // saves muito próximos um do outro.
+    "index_debounce_ms": 800,
+
+    // Tamanho mínimo do prefixo digitado antes de consultar o índice para
+    // autocomplete.
+    "completion_min_prefix_len": 2,
+
+    // Se true, as sugestões vindas do índice Groovy suprimem o
+    // word-completion nativo do Sublime nesse buffer.
+    "inhibit_word_completions": false
+}

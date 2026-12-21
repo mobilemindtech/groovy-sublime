@@ -1,0 +1,9 @@
+[
+    {
+        "keys": ["f12"],
+        "command": "groovy_goto_definition",
+        "context": [
+            { "key": "selector", "operator": "equal", "operand": "source.groovy" }
+        ]
+    }
+]
