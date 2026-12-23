@@ -199,9 +199,13 @@ def run_format(content, config_path, npm_groovy_lint_path='npm-groovy-lint',
 
         try:
             result = json.loads(stdout)
-        except Exception as e:
+        except ValueError as e:
+            # No JSON usually means the CLI never ran (e.g. not on Sublime's
+            # PATH), so the real cause is in stderr, not in the parse error.
+            detail = stderr.strip() or stdout.strip()[:500] or str(e)
             return LintResult(False, stdout=stdout, stderr=stderr,
-                               error="failed to parse npm-groovy-lint output: %s" % e)
+                               error="npm-groovy-lint returned no valid JSON (exit code %s): %s"
+                                     % (proc.returncode, detail))
 
         files = result.get('files', {})
         file_result = files.get(tmp_path, {})
