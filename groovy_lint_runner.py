@@ -51,9 +51,11 @@ def _match_code_braces(source):
     of GStrings, while still following code inside `${ ... }` interpolations
     (which may hold closures).
 
-    Returns (pairs, string_lines): a list of (open_offset, close_offset,
-    anchor_line) ordered by close_offset, and the set of 0-based line numbers that start
-    inside a string literal, whose leading whitespace is therefore data.
+    Returns (pairs, string_lines, masked): a list of (open_offset,
+    close_offset, anchor_line) ordered by close_offset; the set of 0-based line
+    numbers that start inside a string literal, whose leading whitespace is
+    therefore data; and the source with comments blanked and string literals
+    replaced by `x`s, same length and line breaks.
     anchor_line is the line whose indentation the block follows: the one with
     the `{`, or, when that line ends a parenthesis opened earlier (parameters
     or a condition spanning lines), the one where the parenthesis starts.
@@ -66,6 +68,8 @@ def _match_code_braces(source):
     braces = []    # (offset, anchor line) of open code `{`, innermost last
     parens = []    # lines of open code `(`, innermost last
     anchors = {}   # line -> anchor line, where they differ
+    strings = []   # offsets where the open strings start, innermost last
+    masks = []     # (start, end, replacement char) of comments and strings
     # Mode stack. 'code' entries opened by `${` remember the string they
     # interrupt, so its closing `}` resumes scanning that string.
     modes = [('code', None)]
@@ -82,26 +86,32 @@ def _match_code_braces(source):
         if mode == 'code':
             if source.startswith('//', i):
                 nl = source.find('\n', i)
-                i = n if nl == -1 else nl
+                end = n if nl == -1 else nl
+                masks.append((i, end, ' '))
+                i = end
                 continue
             if source.startswith('/*', i):
                 end = source.find('*/', i + 2)
                 if end == -1:
                     return None
                 line += source.count('\n', i, end)
+                masks.append((i, end + 2, ' '))
                 i = end + 2
                 continue
             if source.startswith('$/', i) and not (i and (source[i - 1].isalnum() or source[i - 1] in '_$')):
                 modes.append(('string', '/$'))
+                strings.append(i)
                 i += 2
                 continue
             if c == '/' and _SLASHY_PREFIX_RE.search(source[max(0, i - 200):i]):
                 modes.append(('string', '/'))
+                strings.append(i)
                 i += 1
                 continue
             if c in ('"', "'"):
                 q = c * 3 if source.startswith(c * 3, i) else c
                 modes.append(('string', q))
+                strings.append(i)
                 i += len(q)
                 continue
             if c == '(':
@@ -138,6 +148,9 @@ def _match_code_braces(source):
             if source.startswith(quote, i):
                 modes.pop()
                 i += len(quote)
+                start = strings.pop()
+                if not strings:
+                    masks.append((start, i, 'x'))
                 continue
             if quote[0] != "'" and source.startswith('${', i):
                 braces.append((i, line))
@@ -147,14 +160,19 @@ def _match_code_braces(source):
             i += 1
     if len(modes) != 1 or braces:
         return None
-    return pairs, string_lines
+    masked = list(source)
+    for start, end, char in masks:
+        for k in range(start, end):
+            if masked[k] != '\n':
+                masked[k] = char
+    return pairs, string_lines, ''.join(masked)
 
 
-# Lines led by a closing brace that belongs to the block being closed: a lone
-# `}` / `})` / `});`, or one that chains into the next clause.
-_CLOSING_LINE_RE = re.compile(r'\}(?:\)?;?$|\s*(?:catch|finally|else|while)\b)')
-# The same clauses when they start on the line after the `}`.
+# Clauses that may start on the line after the `}` they chain to.
 _NEXT_CLAUSE_RE = re.compile(r'(?:catch|finally|else)\b')
+# Lines opening a block such a clause can chain to. Rules out e.g. a closure
+# that is the brace-less body of the `if` the `else` belongs to.
+_CHAINABLE_OPENER_RE = re.compile(r'(?:\}\s*)?(?:(?:else\s+)?if|try|catch)\b|\{')
 
 
 def _line_starts(source):
@@ -166,8 +184,8 @@ def _indent_of(line):
 
 
 def fix_closing_brace_indentation(source):
-    """Re-indents lines holding only a closing brace (`}`, `})`, `});`), or one
-    chained into `catch`/`finally`/`else`/`while`, to the indentation of the
+    """Re-indents lines led by a closing brace, whatever follows it (`}`, `})`,
+    `} catch (...) {`, `}.each {`, `} as List`...), to the indentation of the
     line that opened that block.
 
     This is what npm-groovy-lint's own IndentationClosingBraces fix intends to
@@ -176,7 +194,8 @@ def fix_closing_brace_indentation(source):
     A line like `if (!list.any { x -> x.ok }) {` (two opens, one close)
     throws its matching off, and every closing brace after it ends up
     dedented to the wrong block. Running this afterwards on the same lines
-    undoes that. Chained lines (`} catch (...) {`) need it for another reason:
+    undoes that. Lines where the `}` is followed by something else (`} catch
+    (...) {`, `}.each {`, `} as List`) need it for another reason:
     npm-groovy-lint re-indents the block bodies but leaves those lines alone
     (likewise a `catch`/`finally`/`else` on the line right after the `}`).
     Returns `source` unchanged if the braces can't be paired.
@@ -184,7 +203,7 @@ def fix_closing_brace_indentation(source):
     matched = _match_code_braces(source)
     if matched is None:
         return source
-    pairs, _ = matched
+    pairs, _, _ = matched
     line_starts = _line_starts(source)
 
     def line_of(offset):
@@ -196,8 +215,6 @@ def fix_closing_brace_indentation(source):
     for _, close_off, anchor in pairs:
         close_line = line_of(close_off)
         text = lines[close_line]
-        if not _CLOSING_LINE_RE.match(text.strip()):
-            continue
         if close_off != line_starts[close_line] + (len(text) - len(text.lstrip())):
             continue  # the `}` on this line isn't the first non-blank char
         opener = lines[anchor]
@@ -206,7 +223,7 @@ def fix_closing_brace_indentation(source):
 
         if text.strip() == '}' and close_line + 1 < len(lines):
             following = lines[close_line + 1].lstrip()
-            if _NEXT_CLAUSE_RE.match(following):
+            if _NEXT_CLAUSE_RE.match(following) and _CHAINABLE_OPENER_RE.match(opener.lstrip()):
                 lines[close_line + 1] = indent + following
     return '\n'.join(lines)
 
@@ -230,7 +247,7 @@ def fix_over_indented_blocks(source):
     matched = _match_code_braces(source)
     if matched is None:
         return source
-    pairs, string_lines = matched
+    pairs, string_lines, _ = matched
     line_starts = _line_starts(source)
     lines = source.split('\n')
 
@@ -258,8 +275,139 @@ def fix_over_indented_blocks(source):
     return '\n'.join(lines)
 
 
+_CONDITION_HEADER_RE = re.compile(r'\s*(?:\}\s*)?(?:else\s+)?(?:if|for|while)\s*(?=\()')
+_ELSE_HEADER_RE = re.compile(r'\s*(?:\}\s*)?else\s*$')
+_IF_RE = re.compile(r'(?:\}\s*)?(?:else\s+)?if\b')
+# A statement goes on in the next line when a line ends / the next one starts
+# with one of these.
+_CONTINUED_RE = re.compile(r'(?:(?<!\+)\+|(?<!-)-|[*/%=<>&|?:,.]|\b(?:as|in|instanceof))$')
+_CONTINUATION_RE = re.compile(r'\.|\*\.|\?|:|&&|\|\|')
+
+
+def fix_braceless_bodies(source):
+    """Indents the brace-less body of an `if`/`else`/`for`/`while` one level
+    from its header, and aligns an `else` that follows such a body to its `if`.
+
+    npm-groovy-lint moves the header line to its place but leaves the body
+    and the `else` where they were. A body spanning several lines is shifted as
+    a whole, preserving its relative layout.
+    """
+    matched = _match_code_braces(source)
+    if matched is None:
+        return source
+    pairs, string_lines, masked = matched
+    line_starts = _line_starts(source)
+    lines = source.split('\n')
+    code = masked.split('\n')
+
+    # Lines with the `}` of a `do {` block: a `while` after it has no body.
+    do_ends = set()
+    for open_off, close_off, _ in pairs:
+        if re.search(r'\bdo\s*$', masked[max(0, open_off - 80):open_off]):
+            do_ends.add(bisect.bisect_right(line_starts, close_off) - 1)
+
+    def next_code(n):
+        while n < len(code) and not code[n].strip():
+            n += 1
+        return n if n < len(code) else None
+
+    def header_end(n):
+        """Last line of the header starting at line n, None if line n doesn't
+        start one or if its body is on the same line."""
+        if n in string_lines:
+            return None
+        if _ELSE_HEADER_RE.match(code[n]):
+            return n
+        m = _CONDITION_HEADER_RE.match(code[n])
+        if not m:
+            return None
+        if code[n].lstrip().startswith('while'):
+            prev = n - 1
+            while prev >= 0 and not code[prev].strip():
+                prev -= 1
+            if prev in do_ends:
+                return None
+        depth, col = 0, m.end()
+        while n < len(code):
+            for i in range(col, len(code[n])):
+                if code[n][i] == '(':
+                    depth += 1
+                elif code[n][i] == ')':
+                    depth -= 1
+                    if depth == 0:
+                        return None if code[n][i + 1:].strip() else n
+            n, col = n + 1, 0
+        return None
+
+    def statement_end(n):
+        """Last line of the (non-header) statement starting at line n."""
+        is_if = _IF_RE.match(code[n].strip())
+        depth = 0
+        while True:
+            text = code[n].strip()
+            depth += sum(text.count(c) for c in '([{') - sum(text.count(c) for c in ')]}')
+            following = next_code(n + 1)
+            if following is None:
+                return n
+            after = code[following].strip()
+            if not (depth > 0 or n + 1 in string_lines
+                    or _CONTINUED_RE.search(text) or _CONTINUATION_RE.match(after)
+                    or (text.endswith('}') and re.match(r'(?:catch|finally)\b', after))
+                    or (is_if and text.endswith('}') and re.match(r'else\b', after))):
+                return n
+            n = n + 1 if n + 1 in string_lines else following
+
+    def move(first, last, indent):
+        delta = indent - _indent_of(lines[first])
+        for n in range(first, last + 1):
+            if n in string_lines or not lines[n].strip():
+                continue
+            if delta > 0:
+                lines[n] = ' ' * delta + lines[n]
+            else:
+                lines[n] = lines[n][min(-delta, _indent_of(lines[n])):]
+
+    def tabbed(n):
+        return lines[n].lstrip(' ').startswith('\t')
+
+    def layout(n, end):
+        """Lays out what depends on the header at lines n..end. Returns the
+        last line of the whole statement, None if it was left alone."""
+        body = next_code(end + 1)
+        if body is None or code[body].strip()[0] in '{}' or tabbed(n) or tabbed(body):
+            return None
+        indent = _indent_of(lines[n])
+        for comment in range(end + 1, body):
+            move(comment, comment, indent + _INDENT)
+
+        last = place(body, indent + _INDENT)
+        if last is None or not _IF_RE.match(code[n].strip()):
+            return last
+        other = next_code(last + 1)
+        if other is None or tabbed(other) or not re.match(r'else\b', code[other].strip()):
+            return last
+        return place(other, indent)
+
+    def place(n, indent):
+        end = header_end(n)
+        if end is None:
+            last = statement_end(n)
+            move(n, last, indent)
+            return last
+        move(n, end, indent)
+        return layout(n, end)
+
+    # Outermost first: moving a body moves the statements nested in it.
+    for n in range(len(lines)):
+        end = header_end(n)
+        if end is not None:
+            layout(n, end)
+    return '\n'.join(lines)
+
+
 def fix_block_layout(source):
-    return fix_over_indented_blocks(fix_closing_brace_indentation(source))
+    return fix_braceless_bodies(
+        fix_over_indented_blocks(fix_closing_brace_indentation(source)))
 
 
 def run_format(content, config_path, npm_groovy_lint_path='npm-groovy-lint',
@@ -320,8 +468,8 @@ def run_format(content, config_path, npm_groovy_lint_path='npm-groovy-lint',
         file_result = files.get(tmp_path, {})
         updated_source = file_result.get('updatedSource')
         # Also runs when the linter had nothing to change: it doesn't report
-        # misaligned `} catch` lines or over-indented closures, so they'd
-        # otherwise never be fixed.
+        # misaligned `} catch` lines, over-indented closures or brace-less
+        # bodies, so they'd otherwise never be fixed.
         fixed = fix_block_layout(updated_source or content)
         if updated_source or fixed != content:
             updated_source = fixed
