@@ -234,11 +234,17 @@ _INDENT = 4
 _BLOCK_OPENER_TAIL_RE = re.compile(r'\s*(?:[^{}()"\']*->)?\s*(?://.*)?$')
 
 
-def fix_over_indented_blocks(source):
-    """Pulls block bodies indented by more than one level back to one level.
+_LABEL_RE = re.compile(r'\s*(?:case\b|\w+\s*:)')
+
+
+def fix_block_body_indentation(source):
+    """Brings block bodies indented by more or less than one level to one level.
 
     CodeNarc's Indentation rule accepts 1, 2 or 3 levels inside a closure, so
-    npm-groovy-lint leaves over-indented closure bodies alone. The whole body
+    npm-groovy-lint leaves over-indented closure bodies alone, and it doesn't
+    check closures inside named arguments (`foo(a: list.any {`) at all. An
+    under-indented body is only moved when no line of it is to the left of the
+    first one, and when it doesn't start with a label. The whole body
     is shifted by the same amount, preserving its relative layout; lines that
     start inside a multi-line string are left alone. Expects closing braces to
     be aligned already (see fix_closing_brace_indentation) and skips blocks
@@ -247,7 +253,8 @@ def fix_over_indented_blocks(source):
     matched = _match_code_braces(source)
     if matched is None:
         return source
-    pairs, string_lines, _ = matched
+    pairs, string_lines, masked = matched
+    code = masked.split('\n')
     line_starts = _line_starts(source)
     lines = source.split('\n')
 
@@ -268,10 +275,20 @@ def fix_over_indented_blocks(source):
         if not body or lines[body[0]].lstrip(' ').startswith('\t'):
             continue
         excess = _indent_of(lines[body[0]]) - base - _INDENT
-        if excess <= 0:
-            continue
+        if excess < 0:
+            statements = [n for n in body if code[n].strip()]
+            if not statements or _LABEL_RE.match(code[statements[0]]):
+                continue
+            indent = _indent_of(lines[statements[0]])
+            if any(_indent_of(lines[n]) < indent or lines[n].lstrip(' ').startswith('\t')
+                   for n in statements):
+                continue
+            excess = indent - base - _INDENT
         for n in body:
-            lines[n] = lines[n][min(excess, _indent_of(lines[n])):]
+            if excess > 0:
+                lines[n] = lines[n][min(excess, _indent_of(lines[n])):]
+            elif excess < 0:
+                lines[n] = ' ' * -excess + lines[n]
     return '\n'.join(lines)
 
 
@@ -460,7 +477,7 @@ def remove_temporary_braces(source, count):
 
 def fix_block_layout(source):
     return fix_braceless_bodies(
-        fix_over_indented_blocks(fix_closing_brace_indentation(source)))
+        fix_block_body_indentation(fix_closing_brace_indentation(source)))
 
 
 def run_format(content, config_path, npm_groovy_lint_path='npm-groovy-lint',
