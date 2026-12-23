@@ -292,9 +292,17 @@ def fix_braceless_bodies(source):
     and the `else` where they were. A body spanning several lines is shifted as
     a whole, preserving its relative layout.
     """
+    return _layout_braceless_bodies(source)[0]
+
+
+def _layout_braceless_bodies(source):
+    """Does the work of fix_braceless_bodies. Returns the new source and the
+    bodies found: {header's last line: (header's first line, column where the
+    header's code ends in its last line of `source`, body's last line)}."""
     matched = _match_code_braces(source)
     if matched is None:
-        return source
+        return source, {}
+    bodies = {}
     pairs, string_lines, masked = matched
     line_starts = _line_starts(source)
     lines = source.split('\n')
@@ -374,13 +382,17 @@ def fix_braceless_bodies(source):
         """Lays out what depends on the header at lines n..end. Returns the
         last line of the whole statement, None if it was left alone."""
         body = next_code(end + 1)
-        if body is None or code[body].strip()[0] in '{}' or tabbed(n) or tabbed(body):
+        if body is None or code[body].strip()[0] == '}' or tabbed(n) or tabbed(body):
             return None
         indent = _indent_of(lines[n])
-        for comment in range(end + 1, body):
-            move(comment, comment, indent + _INDENT)
-
-        last = place(body, indent + _INDENT)
+        if code[body].strip()[0] == '{':
+            last = statement_end(body)  # a block after all, on its own line
+        else:
+            for comment in range(end + 1, body):
+                move(comment, comment, indent + _INDENT)
+            last = place(body, indent + _INDENT)
+            if last is not None:
+                bodies[end] = (n, len(code[end].rstrip()), last)
         if last is None or not _IF_RE.match(code[n].strip()):
             return last
         other = next_code(last + 1)
@@ -402,7 +414,48 @@ def fix_braceless_bodies(source):
         end = header_end(n)
         if end is not None:
             layout(n, end)
-    return '\n'.join(lines)
+    return '\n'.join(lines), bodies
+
+
+_MARK = '/*groovysublime-tmp*/'
+_MARKED_OPEN_RE = re.compile(r' *\{ *' + re.escape(_MARK))
+_MARKED_CLOSE_RE = re.compile(r'^[ \t]*\} *' + re.escape(_MARK) + r'[ \t]*(?:\n|\Z)', re.MULTILINE)
+
+
+def add_temporary_braces(source):
+    """Wraps brace-less bodies in marked braces, for the linter's eyes only.
+
+    CodeNarc doesn't count a brace-less body as a nesting level, so the linter
+    dedents the contents of any block inside one. Expects a source already
+    through fix_block_layout. Returns (source, number of bodies wrapped).
+    """
+    if _MARK in source:
+        return source, 0
+    laid_out, bodies = _layout_braceless_bodies(source)
+    if laid_out != source or not bodies:
+        return source, 0
+    lines = source.split('\n')
+    closers = {}
+    # Innermost (last) headers first, so that their braces close first.
+    for end in sorted(bodies, reverse=True):
+        start, col, last = bodies[end]
+        closers.setdefault(last, []).append(' ' * _indent_of(lines[start]) + '} ' + _MARK)
+        lines[end] = lines[end][:col] + ' { ' + _MARK + lines[end][col:]
+    out = []
+    for n, line in enumerate(lines):
+        out.append(line)
+        out.extend(closers.get(n, ()))
+    return '\n'.join(out), len(bodies)
+
+
+def remove_temporary_braces(source, count):
+    """Undoes add_temporary_braces. Returns None if the linter didn't keep
+    every marked brace recognizable."""
+    source, closed = _MARKED_CLOSE_RE.subn('', source)
+    source, opened = _MARKED_OPEN_RE.subn('', source)
+    if opened != count or closed != count or _MARK in source:
+        return None
+    return source
 
 
 def fix_block_layout(source):
@@ -422,13 +475,41 @@ def run_format(content, config_path, npm_groovy_lint_path='npm-groovy-lint',
     changed something, `None` when the linter reported no changes (or on
     failure -- check `ok`/`error` to distinguish).
     """
+    def lint(source):
+        return _run_linter(source, config_path, npm_groovy_lint_path,
+                           server_host, server_port)
+
+    # Fixed up front as well: given a body more than 3 levels off, the
+    # linter moves only its first lines, losing the relative layout.
+    laid_out = fix_block_layout(content)
+    braced, count = add_temporary_braces(laid_out)
+    result = lint(braced)
+    if count:
+        restored = None
+        if result.ok:
+            restored = remove_temporary_braces(result.updated_source or braced, count)
+        if restored is None:
+            result = lint(laid_out)
+        else:
+            result.updated_source = restored
+    if not result.ok:
+        return result
+
+    # Also runs when the linter had nothing to change: it doesn't report
+    # misaligned `} catch` lines, over-indented closures or brace-less
+    # bodies, so they'd otherwise never be fixed.
+    fixed = fix_block_layout(result.updated_source or laid_out)
+    result.updated_source = fixed if fixed != content else None
+    return result
+
+
+def _run_linter(content, config_path, npm_groovy_lint_path, server_host, server_port):
+    """Runs npm-groovy-lint on `content` as is. Returns a LintResult."""
     tmp = tempfile.NamedTemporaryFile(
         mode='w', suffix='.groovy', delete=False, encoding='utf-8')
     tmp_path = tmp.name
     try:
-        # Fixed up front as well: given a body more than 3 levels off, the
-        # linter moves only its first lines, losing the relative layout.
-        tmp.write(fix_block_layout(content))
+        tmp.write(content)
         tmp.close()
 
         cmd = [npm_groovy_lint_path,
@@ -467,12 +548,6 @@ def run_format(content, config_path, npm_groovy_lint_path='npm-groovy-lint',
         files = result.get('files', {})
         file_result = files.get(tmp_path, {})
         updated_source = file_result.get('updatedSource')
-        # Also runs when the linter had nothing to change: it doesn't report
-        # misaligned `} catch` lines, over-indented closures or brace-less
-        # bodies, so they'd otherwise never be fixed.
-        fixed = fix_block_layout(updated_source or content)
-        if updated_source or fixed != content:
-            updated_source = fixed
         return LintResult(True, updated_source=updated_source,
                            stdout=stdout, stderr=stderr)
     finally:
